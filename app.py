@@ -72,10 +72,11 @@ base = base[base["price"].isna() | base["price"].between(price_rng[0], hi)]
 # Linked selection: neighbourhoods clicked in the Overview bar chart
 # ----------------------------------------------------------------------------
 st.session_state.setdefault("sel_ver", 0)
+st.session_state.setdefault("clicked_nb", [])
 bar_key = f"nb_bar_{st.session_state['sel_ver']}"
 
 
-def clicked_neighbourhoods() -> list:
+def read_click():
     try:
         pts = st.session_state[bar_key]["selection"]["points"]
         return [p["y"] for p in pts]
@@ -83,7 +84,10 @@ def clicked_neighbourhoods() -> list:
         return []
 
 
-clicked = clicked_neighbourhoods()
+_new = read_click()
+if _new:                                   # remember the last non-empty selection
+    st.session_state["clicked_nb"] = _new
+clicked = st.session_state["clicked_nb"]
 f = base[base["neighbourhood_cleansed"].isin(clicked)] if clicked else base
 priced = f[f["has_price"]]
 
@@ -99,6 +103,7 @@ if clicked:
     c1.info("Cross-filter active: " + ", ".join(clicked))
     if c2.button("Clear selection"):
         st.session_state["sel_ver"] += 1
+        st.session_state["clicked_nb"] = []
         st.rerun()
 
 if f.empty:
@@ -107,20 +112,22 @@ if f.empty:
 
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("Listings", f"{len(f):,}")
-k2.metric("With price", f"{len(priced):,}", f"{len(priced) / len(f):.0%} of listings", delta_color="off")
+k2.metric("With price", f"{len(priced):,}", f"{len(priced) / len(f):.0%} of listings",
+          delta_color="off", delta_arrow="off")
 k3.metric("Median price", f"${priced['price'].median():,.0f}" if len(priced) else "n/a")
 rated = f[f["has_reviews"]]
 k4.metric("Median rating", f"{rated['review_scores_rating'].median():.2f}" if len(rated) else "n/a")
 k5.metric("Superhosts", f"{(f['host_is_superhost'] == True).mean():.1%}")  # noqa: E712
 
-tab_over, tab_map, tab_trend, tab_rel, tab_me = st.tabs(
-    ["📊 Overview", "🗺️ Map", "📈 Trends & ratings", "🔗 Relationships",
-     "⭐ Individual: Salah Al-Zaghari (202311560)"])
+SECTIONS = ["📊 Overview", "🗺️ Map", "📈 Trends & ratings", "🔗 Relationships",
+            "⭐ Individual: Salah Al-Zaghari (202311560)"]
+section = st.radio("Section", SECTIONS, horizontal=True, label_visibility="collapsed", key="section")
+st.divider()
 
 # ----------------------------------------------------------------------------
 # Overview
 # ----------------------------------------------------------------------------
-with tab_over:
+if section == SECTIONS[0]:
     left, right = st.columns(2)
 
     # Interactive version of Stage 1 Chart 1 / Fig. 3 (price distribution)
@@ -168,16 +175,21 @@ with tab_over:
                          "median_price": "Median price (USD)"},
                  hover_data={"median_price": ":.0f"}, template=TEMPLATE, height=560)
     fig.update_layout(margin=dict(t=10, b=10))
+    if clicked:
+        fig.update_traces(selectedpoints=[i for i, n in enumerate(nb_counts["neighbourhood_cleansed"])
+                                          if n in clicked])
     st.plotly_chart(fig, width="stretch", on_select="rerun",
                     selection_mode="points", key=bar_key)
 
 # ----------------------------------------------------------------------------
 # Map
 # ----------------------------------------------------------------------------
-with tab_map:
+if section == SECTIONS[1]:
     st.subheader("Where are the listings?")
     m1, m2 = st.columns([1, 3])
     colour_by = m1.selectbox("Colour by", ["Nightly price", "Room type", "Rating"])
+    basemap = m1.selectbox("Basemap", ["open-street-map", "carto-positron", "carto-darkmatter"],
+                           help="If the map looks empty, try another basemap.")
     max_pts = m1.slider("Max points drawn", 500, 6000, 3000, step=500,
                         help="A random sample keeps the map fast.")
     mp = priced if colour_by == "Nightly price" else (rated if colour_by == "Rating" else f)
@@ -186,6 +198,7 @@ with tab_map:
     else:
         mp = mp.sample(min(len(mp), max_pts), random_state=1)
         common = dict(lat="latitude", lon="longitude", zoom=10.6, height=620,
+                      center=dict(lat=52.37, lon=4.90),
                       hover_name="name",
                       hover_data={"price": ":$,.0f", "room_type": True, "neighbourhood_cleansed": True,
                                   "review_scores_rating": ":.2f", "latitude": False, "longitude": False},
@@ -198,14 +211,14 @@ with tab_map:
         else:
             fig = px.scatter_map(mp, color="review_scores_rating", range_color=(4, 5),
                                  color_continuous_scale="Viridis", **common)
-        fig.update_layout(map_style="carto-positron", margin=dict(t=0, b=0, l=0, r=0))
+        fig.update_layout(map_style=basemap, margin=dict(t=0, b=0, l=0, r=0))
         m2.plotly_chart(fig, width="stretch")
         m2.caption(f"Showing {len(mp):,} of the filtered listings. Price colour scale is capped at 100-600 USD.")
 
 # ----------------------------------------------------------------------------
 # Trends & ratings
 # ----------------------------------------------------------------------------
-with tab_trend:
+if section == SECTIONS[2]:
     t1, t2 = st.columns(2)
 
     # Interactive version of Stage 1 Chart 3 (first reviews per year)
@@ -266,7 +279,7 @@ with tab_trend:
 # ----------------------------------------------------------------------------
 # Relationships
 # ----------------------------------------------------------------------------
-with tab_rel:
+if section == SECTIONS[3]:
     r1, r2 = st.columns(2)
     num_cols = {"Guests accommodated": "accommodates", "Bedrooms": "bedrooms", "Beds": "beds",
                 "Bathrooms": "bathrooms", "Minimum nights": "minimum_nights",
@@ -316,7 +329,7 @@ with tab_rel:
 # ----------------------------------------------------------------------------
 # INDIVIDUAL COMPONENT - Salah Al-Zaghari (202311560)
 # ----------------------------------------------------------------------------
-with tab_me:
+if section == SECTIONS[4]:
     st.header("Neighbourhood Value Explorer")
     st.markdown("**Individual component - built by Salah Al-Zaghari (202311560).**  \n"
                 "Which neighbourhoods give guests the best value? Compare price per guest, rating, "
@@ -335,6 +348,8 @@ with tab_me:
                   est_revenue=("estimated_revenue_l365d", "median"),
                   superhost_share=("host_is_superhost", "mean"))
              .reset_index())
+        g = g.round({"median_price": 0, "price_per_guest": 1, "median_rating": 2,
+                     "reviews_per_month": 2, "est_revenue": 0, "superhost_share": 3})
 
         metrics = {
             "Median price per guest (USD)": "price_per_guest",
@@ -365,7 +380,7 @@ with tab_me:
                              labels={mcol: metric_label, "neighbourhood_cleansed": ""},
                              hover_data={"listings": True, "median_price": ":.0f",
                                          "price_per_guest": ":.0f", "median_rating": ":.2f"},
-                             title=f"{metric_label} - Salah Al-Zaghari (202311560)", template=TEMPLATE)
+                             title=f"{metric_label}<br><sup>Individual component: Salah Al-Zaghari (202311560)</sup>", template=TEMPLATE)
                 fig.update_layout(coloraxis_showscale=False, margin=dict(t=50, b=10))
                 st.plotly_chart(fig, width="stretch")
 
@@ -377,8 +392,8 @@ with tab_me:
                                          "median_rating": "Median rating",
                                          "reviews_per_month": "Reviews / month",
                                          "listings": "Listings"},
-                                 title="Value map: price vs rating (bubble = listings) - "
-                                       "Salah Al-Zaghari (202311560)", template=TEMPLATE)
+                                 title="Value map: price vs rating (bubble = listings)"
+                                       "<br><sup>Individual component: Salah Al-Zaghari (202311560)</sup>", template=TEMPLATE)
                 fig.add_vline(x=gg["price_per_guest"].median(), line_dash="dot", line_color="grey")
                 fig.add_hline(y=gg["median_rating"].median(), line_dash="dot", line_color="grey")
                 fig.update_layout(margin=dict(t=60, b=10))
